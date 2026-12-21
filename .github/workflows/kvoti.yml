@@ -1,0 +1,50 @@
+name: Kvóti og landanir
+on:
+  schedule:
+    - cron: '23 7 * * *'
+    - cron: '23 11 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['kvoti/*.py']
+permissions:
+  contents: write
+concurrency:
+  group: fiskistofa-daily
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Lesa vinnslukóða
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: kvoti
+      - name: Sækja síðustu staðfestu útgáfu
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: kvoti-gogn
+          path: publication
+          sparse-checkout: kvoti/data
+      - name: Sækja gögn Fiskistofu og sannreyna samtölur
+        env:
+          TZ: UTC
+          CHECK_ONCE: ${{ github.event_name == 'schedule' && '1' || '0' }}
+        run: |
+          set -eu
+          python -m pip install --disable-pip-version-check --only-binary=:all: requests==2.32.5
+          python -u kvoti/update.py publication/kvoti/data
+      - name: Birta staðfest gögn í einni breytingu
+        working-directory: publication
+        run: |
+          set -eu
+          git add -- kvoti/data/latest.json kvoti/data/operators.json kvoti/data/status.json
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Fiskistofa · $(date -u +%F)"
+            git push origin HEAD:refs/heads/kvoti-gogn
+          fi
