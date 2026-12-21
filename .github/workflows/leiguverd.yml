@@ -1,0 +1,55 @@
+name: Leiguverð kvóta
+on:
+  schedule:
+    - cron: '42 7 * * *'
+    - cron: '42 11 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['leiguverd/update.py', '.github/workflows/leiguverd.yml']
+permissions:
+  contents: write
+concurrency:
+  group: leiguverd-fiskistofa
+  cancel-in-progress: false
+jobs:
+  prices:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 19
+    steps:
+      - name: Lesa úrvinnslu
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: leiguverd
+          persist-credentials: false
+      - name: Lesa síðustu verðskrá
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: leiguverd-gogn
+          path: publication
+          sparse-checkout: leiguverd/data
+      - name: Sækja og sannreyna aflamarksviðskipti
+        env:
+          TZ: UTC
+          SCHEDULED: ${{ github.event_name == 'schedule' && '1' || '0' }}
+        run: |
+          set -eu
+          file=publication/leiguverd/data/prices.json
+          if [ "$SCHEDULED" = 1 ] && python -c 'from datetime import date, timedelta; import json,sys; sys.exit(json.load(open(sys.argv[1]))["through"] != str(date.today()-timedelta(days=1)))' "$file"; then
+            echo 'Tölur gærdagsins eru komnar á vefinn'
+            exit 0
+          fi
+          python -m pip install --disable-pip-version-check --only-binary=:all: requests==2.32.5
+          python -u leiguverd/update.py "$file"
+      - name: Uppfæra leiguverð á vefnum
+        working-directory: publication
+        run: |
+          set -eu
+          git add -- leiguverd/data/prices.json
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Aflamarksviðskipti · $(date -u +%F)"
+            git push origin HEAD:refs/heads/leiguverd-gogn
+          fi
