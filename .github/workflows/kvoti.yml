@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['kvoti/*.py']
+    paths: ['kvoti/*.py', '.github/workflows/kvoti.yml']
 permissions:
   contents: write
 concurrency:
@@ -45,6 +45,16 @@ jobs:
           if ! git diff --cached --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "Fiskistofa · $(date -u +%F)"
+            git commit -m "Fiskistofa · $(date -u +%F)" -- kvoti/data/latest.json kvoti/data/operators.json
+            # Pin the data URL, so an older cached manifest still resolves to the exact same file.
+            python - "$(git rev-parse HEAD)" <<'PY'
+          import json, pathlib, sys
+          path = pathlib.Path("kvoti/data/status.json")
+          status = json.loads(path.read_bytes())
+          status["revision"] = sys.argv[1]
+          path.write_text(json.dumps(status, separators=(",", ":")), encoding="utf8")
+          PY
+            git add -- kvoti/data/status.json
+            git commit -m "Vísa á staðfesta gagnaskrá · $(date -u +%F)"
             git push origin HEAD:refs/heads/kvoti-gogn
           fi
