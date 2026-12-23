@@ -15,6 +15,7 @@ import requests
 from refresh_landings import fetch_landings, _PublicData
 from refresh_quota import fetch_quota
 
+ARCHIVE_START = "2025-01-01"
 Date = dt.date
 DAY = dt.timedelta(days=1)
 HISTORY = """query VesselSkipasaga($skipnr: String!) {
@@ -99,9 +100,9 @@ def fetch_operators(ships, active, old, today, first_year):
             history = []
             for row in entries:
                 end = iso(row["validTo"])
-                if end >= f"{first_year}-09-01":
+                if end >= ARCHIVE_START:
                     history.append([iso(row["validFrom"]), end, company((row.get("operator") or {}).get("name"))])
-            check(history or not (cached and any(h[1] >= f"{first_year}-09-01" for h in cached[1])), "Unexpected empty ship history")
+            check(history or not (cached and any(h[1] >= ARCHIVE_START for h in cached[1])), "Unexpected empty ship history")
             out[nr] = [today.isoformat(), history]
     return out
 
@@ -117,54 +118,112 @@ def attach(wire, operators):
             row[3] = find(row[1], item["asOf"])
 
 
+def calendar_windows(end):
+    day = Date.fromisoformat(ARCHIVE_START)
+    while day <= end:
+        last = min(end,day.replace(day=calendar.monthrange(day.year,day.month)[1]))
+        yield day,last
+        day = last + DAY
+
+
 def refresh(old, saved_ops, today, cache):
-    current, past = ranges(today - DAY)
+    current,past = ranges(today-DAY)
     wire = dict(version=1, year=current[0], date=str(today), through=str(current[1]),
-                previousThrough=str(past[1]), months={}, quotas={}, species={})
-    ships, active = set(), set()
-    for year, end in (current, past):
+                previousThrough=str(past[1]), months={}, quotas={}, species={}, start=ARCHIVE_START)
+    ships,active = set(),set()
+    for year,end in (current,past):
         key = str(year)
-        last_quota = old.get("quotas", {}).get(key)
-        if year == current[0] or not last_quota or last_quota["asOf"] != str(Date(year+1,8,31)) or today.weekday() == 6:
-            print("Quota", year, flush=True)
-            q = fetch_quota(year, today, cache)
+        last_quota = old.get("quotas",{}).get(key)
+        if year==current[0] or not last_quota or last_quota["asOf"]!=str(Date(year+1,8,31)) or today.weekday()==6:
+            print("Quota",year,flush=True)
+            q = fetch_quota(year,today,cache)
             prev = last_quota and len(last_quota["rows"]) or 0
-            check(len(q["quota"]) >= prev * .90, "Large drop in number of quota records")
-            quota = dict(rows=q["quota"], asOf=q["asOf"], species=q["species"])
+            check(len(q["quota"])>=prev*.90,"Large drop in number of quota records")
+            quota = dict(rows=q["quota"],asOf=q["asOf"],species=q["species"])
         else:
             quota = last_quota
         wire["quotas"][key] = quota
-        wire["species"] = {**quota["species"], **wire["species"]}
+        wire["species"] = {**quota["species"],**wire["species"]}
         ships.update(r[1] for r in quota["rows"])
-        if year == current[0]:
+        if year==current[0]:
             active.update(r[1] for r in quota["rows"])
-        for a, b in months(year, end):
-            month = a.isoformat()[:7]
-            previous = old.get("months", {}).get(month)
-            # Re-fetch the latest month and at least 14 days of recent observations.
-            # Rotate older months through a full revision check every four weeks.
-            offset = (a.year*12 + a.month) % 28
-            if (not previous or previous["end"] != str(b) or
-                (year == current[0] and (end-b).days < 14) or
-                (today.toordinal()-offset) % 28 == 0):
-                print("Landings", a, b, flush=True)
-                item = fetch_landings(a, b, cache)
-                item["end"] = str(b)
-                if previous and previous["end"] <= str(b):
-                    check(len(item["rows"]) >= len(previous["rows"]) * .93, "Unexpected reduction in landings")
-            else:
-                item = previous
-            wire["months"][month] = item
-            ships.update(r[2] for r in item["rows"])
-            if year == current[0]:
-                active.update(r[2] for r in item["rows"])
-    print("Checking vessel registrations", len(ships), flush=True)
-    operators = fetch_operators(ships, active, saved_ops, today, past[0])
-    attach(wire, operators)
-    return wire, operators
+    for a,b in calendar_windows(current[1]):
+        key = str(a)[:7]
+        previous = old.get("months",{}).get(key)
+        offset = (a.year*12+a.month)%28
+        if (not previous or previous["end"]!=str(b) or (current[1]-b).days<14
+                or (today.toordinal()-offset)%28==0):
+            print("Landings",a,b,flush=True)
+            item = fetch_landings(a,b,cache)
+            item["end"] = str(b)
+            if previous and previous["end"]<=str(b):
+                check(len(item["rows"])>=len(previous["rows"])*.93,"Unexpected reduction in landings")
+        else:
+            item=previous
+        wire["months"][key]=item
+        ships.update(r[2] for r in item["rows"])
+        if a>=Date(current[0],9,1):
+            active.update(r[2] for r in item["rows"])
+    print("Checking vessel registrations",len(ships),flush=True)
+    if old.get("start")!=ARCHIVE_START:
+        saved_ops={}
+    operators=fetch_operators(ships,active,saved_ops,today,2025)
+    attach(wire,operators)
+    return wire,operators
 
 
 def verify(wire):
+    if 'start' not in wire:
+        return verify_legacy(wire)
+    expect=ranges(Date.fromisoformat(wire['date'])-DAY)
+    check(wire['start']==ARCHIVE_START and wire['year']==expect[0][0],"Unexpected time span")
+    check([wire["through"],wire["previousThrough"]]==[str(d) for _,d in expect],"Invalid comparison dates")
+    windows=list(calendar_windows(expect[0][1]))
+    check(set(wire['months'])=={str(a)[:7] for a,b in windows},"Missing or unexpected months")
+    counted=set()
+    summary=[]
+    for y,end in expect:
+        seen=set()
+        q=wire['quotas'][str(y)]
+        for r in q['rows']:
+            check(len(r)==11 and all(type(v) is int for v in r[4:]) and r[8]-r[9]==r[10],"Invalid quota")
+            check((r[0],r[1]) not in seen and r[0] in wire['species'] and company(r[3])==r[3],"Duplicate or invalid quota")
+            seen.add((r[0],r[1]))
+        check(any(r[0]=='1' for r in q['rows']),"Cod missing")
+        summary.append(dict(year=y,n=0,kg=0,quota=len(seen)))
+    archive=dict(n=0,kg=0,missing=0,whales=0,total=0)
+    for a,b in windows:
+        part=wire['months'][str(a)[:7]]
+        n=len(part['rows'])
+        check(part['end']==str(b) and n==part['matchedLandings'],"Incomplete monthly data")
+        check(part['total']==n+part["recordedUnweighedOrMissing"]+part["excludedWhaleCount"],"Unaccounted landing")
+        check(n or (b-a).days<4,"Unexpected empty month")
+        check(all(type(part[k]) is int and part[k]>=0 for k in ('total','recordedUnweighedOrMissing','excludedWhaleCount')), 'Invalid coverage totals')
+        archive['n']+=n
+        archive['missing']+=part["recordedUnweighedOrMissing"]
+        archive['whales']+=part["excludedWhaleCount"]
+        archive['total']+=part['total']
+        for r in part['rows']:
+            check(len(r)==9 and r[0] not in counted and str(a)<=r[1]<=str(b),"Invalid date or duplicate landing")
+            counted.add(r[0])
+            check(company(r[4])==r[4],"Only corporate names")
+            check(r[-1] and all(name and name!="Langreyður" and type(v) is int and v>0 for name,v in r[-1]),"Invalid weight")
+            kg=sum(v for _,v in r[-1])
+            archive['kg']+=kg
+            for stat, (y,end) in zip(summary,expect):
+                if f"{y}-09-01"<=r[1]<=str(end):
+                    stat['n']+=1
+                    stat['kg']+=kg
+    if "archive" in wire:
+        check(wire["archive"] == archive and wire["summary"] == summary, "Snapshot totals mismatch")
+    wire['archive']=archive
+    wire['summary']=summary
+    fmt=lambda x:format(archive[x],',').replace(',','.')
+    wire['coverage']=(f"Alls eru {fmt('n')} landanir með skráð magn af {fmt('total')} færslum á öllu tímabilinu. "
+                      f"Undanskildar eru {fmt('missing')} færslur án magns og {fmt('whales')} færslur um langreyðar.")
+
+
+def verify_legacy(wire):
     expect = ranges(Date.fromisoformat(wire["date"]) - DAY)
     check([wire["through"], wire["previousThrough"]] == [str(d) for _, d in expect], "Invalid comparison dates")
     check(expect[0][0] == wire["year"], "Invalid fishing year")
@@ -219,7 +278,7 @@ def save(folder, wire, operators, stamp):
             check(unpack(item["rows"]) == rows, "Encoding error")
     # One compressed block per month keeps Git delta sizes modest.
     raw = json.dumps(wire, ensure_ascii=False, allow_nan=False, indent=1).encode() + b"\n"
-    status = {k: wire[k] for k in ("version","checkedAt","date","through","previousThrough","year","summary")}
+    status = {k: wire[k] for k in ("version","checkedAt","date","through","previousThrough","year","summary","start","archive")}
     status["sha256"] = hashlib.sha256(raw).hexdigest()
     folder.mkdir(exist_ok=True, parents=True)
     for name, body in (("operators", serialize(operators)), ("latest", raw), ("status", serialize(status))):
@@ -238,7 +297,7 @@ def main(folder):
         if os.environ.get("CHECK_ONCE") == "1" and old["date"] == str(today):
             print("Already refreshed today")
             return
-    with tempfile.TemporaryDirectory(prefix="fiskistofa-") as cache:
+    with tempfile.TemporaryDirectory(prefix="fiskistofa-",dir=folder.parent) as cache:
         wire, operators = refresh(old, saved, today, Path(cache))
     stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00","Z")
     check(stamp.startswith(str(today)), "Restart after midnight")
@@ -247,4 +306,3 @@ def main(folder):
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]).resolve())
-
