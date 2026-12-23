@@ -268,8 +268,34 @@ def verify_legacy(wire):
         for s in summaries)
 
 
+def ticker(wire):
+    """Compact home page totals in kg. Landings and quota charges differ."""
+    labels = {"1": "Þorskur", "2": "Ýsa", "3": "Ufsi",
+              "5": "Karfi / Gullkarfi", "6": "Langa", "9": "Steinbítur"}
+    start = f"{wire['year']}-09-01"
+    landed = {}
+    for month in wire["months"].values():
+        if month["end"] < start:
+            continue
+        for row in month["rows"]:
+            if start <= row[1] <= wire["through"]:
+                for name, kg in row[8]:
+                    landed[name] = landed.get(name, 0) + kg
+    quota = wire["quotas"][str(wire["year"])]
+    items = {}
+    for stock, name in labels.items():
+        rows = [row for row in quota["rows"] if row[0] == stock]
+        if not rows or name not in landed:
+            continue
+        items[stock] = dict(landedKg=landed[name],
+                            chargedKg=sum(r[9] for r in rows),
+                            quotaKg=sum(r[8] for r in rows))
+    return dict(asOf=quota["asOf"], stocks=items)
+
+
 def save(folder, wire, operators, stamp):
     verify(wire)
+    totals = ticker(wire)
     wire["checkedAt"] = stamp
     for group in ("months","quotas"):
         for item in wire[group].values():
@@ -279,6 +305,7 @@ def save(folder, wire, operators, stamp):
     # One compressed block per month keeps Git delta sizes modest.
     raw = json.dumps(wire, ensure_ascii=False, allow_nan=False, indent=1).encode() + b"\n"
     status = {k: wire[k] for k in ("version","checkedAt","date","through","previousThrough","year","summary","start","archive")}
+    status["ticker"] = totals
     status["sha256"] = hashlib.sha256(raw).hexdigest()
     folder.mkdir(exist_ok=True, parents=True)
     for name, body in (("operators", serialize(operators)), ("latest", raw), ("status", serialize(status))):
