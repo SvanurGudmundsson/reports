@@ -269,9 +269,15 @@ def verify_legacy(wire):
 
 
 def ticker(wire):
-    """Compact home page totals in kg. Landings and quota charges differ."""
+    """Compact ticker and port map totals in kg. Landings and quota charges differ."""
     labels = {"1": "Þorskur", "2": "Ýsa", "3": "Ufsi",
-              "5": "Karfi / Gullkarfi", "6": "Langa", "9": "Steinbítur"}
+              "5": "Karfi / Gullkarfi", "6": "Langa", "7": "Blálanga",
+              "8": "Keila", "9": "Steinbítur", "13": "Hlýri", "14": "Skötuselur",
+              "22": "Grálúða", "23": "Skarkoli",
+              "24": "Þykkvalúra / Sólkoli", "25": "Langlúra", "27": "Sandkoli", "95": "Djúpkarfi"}
+    ports = {port: dict(kg=0, n=0, ships=set()) for port in (
+        "Ísafjörður", "Akureyri", "Þórshöfn", "Vopnafjörður",
+        "Neskaupstaður", "Hornafjörður", "Vestmannaeyjar", "Reykjavík")}
     start = f"{wire['year']}-09-01"
     landed = {}
     for month in wire["months"].values():
@@ -279,6 +285,11 @@ def ticker(wire):
             continue
         for row in month["rows"]:
             if start <= row[1] <= wire["through"]:
+                port = ports.get((row[5] or "").strip())
+                if port is not None:
+                    port["n"] += 1
+                    port["ships"].add(row[2])
+                    port["kg"] += sum(kg for _, kg in row[8])
                 for name, kg in row[8]:
                     landed[name] = landed.get(name, 0) + kg
     quota = wire["quotas"][str(wire["year"])]
@@ -290,7 +301,9 @@ def ticker(wire):
         items[stock] = dict(landedKg=landed[name],
                             chargedKg=sum(r[9] for r in rows),
                             quotaKg=sum(r[8] for r in rows))
-    return dict(asOf=quota["asOf"], stocks=items)
+    for port in ports.values():
+        port["ships"] = len(port["ships"])
+    return dict(asOf=quota["asOf"], stocks=items, ports=ports)
 
 
 def save(folder, wire, operators, stamp):
