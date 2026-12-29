@@ -4,7 +4,7 @@
 
 ## Dagleg uppfærsla
 
-[GitHub Actions](https://github.com/SvanurGudmundsson/reports/actions/workflows/kvoti.yml) ræsir vinnslu kl. 07.23 UTC. Kl. 11.23 er athugað hvort staðfest skrá hafi þegar verið birt þann dag. Ef hana vantar er reynt aftur. Upphafstími getur færst til vegna álags. Velja má **Run workflow** á main til að endurtaka vinnsluna handvirkt.
+[GitHub Actions](https://github.com/SvanurGudmundsson/reports/actions/workflows/kvoti.yml) áætlar fyrstu keyrslu á miðnætti að íslenskum tíma (00:00 UTC). Kl. 05:23 og 08:23 er athugað hvort staðfest skrá hafi þegar verið birt þann dag. Ef hana vantar er reynt aftur. Upphafstími getur færst til vegna álags. Velja má **Run workflow** á main til að endurtaka vinnsluna handvirkt.
 
 - [Staða síðustu uppfærslu](https://raw.githubusercontent.com/SvanurGudmundsson/reports/refs/heads/kvoti-gogn/kvoti/data/status.json) geymir tíma í UTC, dagsetningar, samtölur, SHA-256 gátsummu og tilvísun í rétta útgáfu.
 - [Gagnaskrár](https://github.com/SvanurGudmundsson/reports/tree/kvoti-gogn/kvoti/data) eru á sérstakri grein. Skráin latest.json geymir landanir eftir mánuðum og kvóta eftir fiskveiðiárum. Í archive eru samtölur fyrir allt tímabilið frá 1. janúar 2025. Í summary eru sambærilegar tölur frá upphafi fiskveiðiárs til síðasta heila dags og fyrir sömu daga ári fyrr. Hver tafla er JSON á UTF-8 sniði, þjöppuð með gzip og kóðuð með Base64. Öll magngildi í skránni eru í kg.
